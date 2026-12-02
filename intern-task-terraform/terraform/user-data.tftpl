@@ -1,0 +1,61 @@
+
+#cloud-config
+
+users:
+  - default
+  - name: internuser
+    sudo: "ALL=(ALL) NOPASSWD:ALL"
+    shell: /bin/bash
+    lock_passwd: true
+    ssh_authorized_keys:
+      - ${ssh_public_key}
+
+write_files:
+  # Copy the real Dockerfile to the server
+  - path: /opt/intern-task-app/Dockerfile
+    encoding: b64
+    content: ${dockerfile_b64}
+
+  # Copy the real Python application to the server
+  - path: /opt/intern-task-app/app/app.py
+    encoding: b64
+    content: ${app_py_b64}
+
+  # Create the systemd service
+  - path: /etc/systemd/system/intern-task-app.service
+    permissions: '0644'
+    content: |
+      [Unit]
+      Description=intern-task-app container
+      After=docker.service
+      Requires=docker.service
+
+      [Service]
+      ExecStartPre=-/usr/bin/docker rm -f intern-task-app
+      ExecStart=/usr/bin/docker run --rm --name intern-task-app -p ${app_port}:${app_port} -e PORT=${app_port} intern-task-app:local
+      Restart=always
+
+      [Install]
+      WantedBy=multi-user.target
+
+runcmd:
+  # Install Docker and UFW
+  - apt-get update
+  - apt-get install -y docker.io ufw
+
+  # Start Docker
+  - systemctl enable --now docker
+
+  # Build the application Docker image
+  - docker build -t intern-task-app:local /opt/intern-task-app
+
+  # Configure the host firewall
+  - ufw default deny incoming
+  - ufw default allow outgoing
+  - ufw allow from ${ssh_cidr} to any port 22 proto tcp
+  - ufw allow ${app_port}/tcp
+  - ufw --force enable
+
+  # Start the application automatically
+  - systemctl daemon-reload
+  - systemctl enable --now intern-task-app
